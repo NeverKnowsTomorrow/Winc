@@ -107,12 +107,12 @@ fn a_block_moved_up_does_not_join_the_block_before_the_target() {
 fn extra_blank_lines_stay_in_place() {
     // 块间多余的空行解析为空段落：只移走块和一个空行，空段落留在原处，块数不变。
     let text = "A\n\n\n\nB\n\nC\n";
-    assert_eq!(move_block(text, 0, 5), "\n\nB\n\nC\n\nA\n");
-    assert_eq!(move_block(text, 0, 4), "\n\nB\n\nA\n\nC\n");
-    assert_eq!(move_block(text, 4, 0), "C\n\nA\n\n\n\nB\n");
-    assert_eq!(move_block(text, 3, 0), "B\n\nA\n\n\n\nC\n");
-    // B 是 A 之后的下一块，中间只隔着空段落：放在 B 之前不改变顺序。
-    assert!(moved_block(text, &ranges(text), 0, 3, "\n").is_none());
+    assert_eq!(move_block(text, 0, 4), "\n\nB\n\nC\n\nA\n");
+    assert_eq!(move_block(text, 0, 3), "\n\nB\n\nA\n\nC\n");
+    assert_eq!(move_block(text, 3, 0), "C\n\nA\n\n\n\nB\n");
+    assert_eq!(move_block(text, 2, 0), "B\n\nA\n\n\n\nC\n");
+    // 空段落紧跟在 A 之后：放在它之前不改变顺序。
+    assert!(moved_block(text, &ranges(text), 0, 1, "\n").is_none());
     // 标题之后没有空行：移走后补上的空行与原来的空行合计不变。
     let text = "# H\nA\n\n\n\nB\n";
     assert_eq!(move_block(text, 1, 0), "A\n\n# H\n\n\n\nB\n");
@@ -121,7 +121,7 @@ fn extra_blank_lines_stay_in_place() {
 #[test]
 fn blank_lines_at_the_end_stay_at_the_end() {
     let text = "A\n\nB\n\n\n";
-    assert_eq!(move_block(text, 0, 4), "B\n\nA\n\n\n");
+    assert_eq!(move_block(text, 0, 3), "B\n\nA\n\n\n");
     assert_eq!(move_block(text, 1, 0), "B\n\nA\n\n\n");
 }
 

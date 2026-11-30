@@ -23,6 +23,12 @@ use super::{MarkdownPreview, Moves};
 pub(crate) const HANDLE: f32 = 12.0;
 /// 把手的高度（逻辑像素），与标题折叠箭头的点击范围同高。
 pub(crate) const HANDLE_HEIGHT: f32 = 20.0;
+/// 插入按钮的边长（逻辑像素，取自调参）：比 12px 的把手略宽，便于点中。
+pub(crate) const INSERT_BUTTON: f32 = 18.0;
+/// 插入按钮与把手之间的间距（逻辑像素，取自调参）。
+pub(crate) const INSERT_GAP: f32 = 2.0;
+/// 命中矩形在按钮组四周的外扩（逻辑像素，取自调参）：避免按钮之间的缝隙造成闪烁。
+pub(crate) const INSERT_PAD: f32 = 4.0;
 /// 原文行号的右边离正文左边的距离（逻辑像素）：与编辑区行号栏和文字之间的间距相近。
 pub(crate) const NUMBER_GAP: f32 = 12.0;
 /// 标题折叠箭头的大小（逻辑像素）；绘制箭头和计算把手的位置使用同一值。
@@ -76,6 +82,60 @@ impl Element {
     }
 }
 
+/// 插入按钮在把手的上方或下方。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Side {
+    /// 在目标块的首行之前插入空块。
+    Above,
+    /// 在目标块的末行之后插入空块。
+    Below,
+}
+
+/// 一次「指针停在把手上」期间显示的插入按钮组。
+///
+/// 按钮组显示期间把 [`Element`] 钉在状态里：指针在按钮组内移动时不再按坐标反查块，避免
+/// 上方按钮越过块上边缘后跳到上一个块，导致按钮点不到。
+pub(crate) struct InsertButtons {
+    /// 钉住的单元：顶层块或顶层列表项。
+    pub(crate) element: Element,
+    /// 按钮组淡入时钟；`None` 表示动态效果关闭或已收敛到终态。
+    pub(crate) fade: Option<Clock>,
+    /// 当前指针所在的按钮及其「横线→加号」时钟；换到另一侧时重新计时。
+    pub(crate) over: Option<(Side, Option<Clock>)>,
+}
+
+impl InsertButtons {
+    /// 创建按钮组：`element` 是钉住的单元，`fade` 是淡入时钟。
+    pub(crate) fn new(element: Element, fade: Option<Clock>) -> InsertButtons {
+        InsertButtons {
+            element,
+            fade,
+            over: None,
+        }
+    }
+
+    /// 是否还有未结束的动画，供 [`crate::app::App::animating`] 使用。
+    pub(crate) fn animating(&self) -> bool {
+        self.fade.is_some_and(|clock| !clock.done())
+            || self
+                .over
+                .as_ref()
+                .is_some_and(|(_, clock)| clock.is_some_and(|clock| !clock.done()))
+    }
+
+    /// 把已结束的时钟收敛到终态（`None`），使最后一帧按终态绘制。
+    pub(crate) fn settle(&mut self) {
+        if self.fade.is_some_and(|clock| clock.done()) {
+            self.fade = None;
+        }
+        if let Some((_, clock)) = self.over.as_mut()
+            && clock.is_some_and(|clock| clock.done())
+        {
+            *clock = None;
+        }
+    }
+}
+
 /// 放置位置：插到第几项之前，等于项数时插到最后。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Boundary {
@@ -90,6 +150,8 @@ pub(crate) enum Boundary {
 pub(crate) struct DragState {
     /// 指针下的可拖动单元，用于判断悬停的单元是否改变；改变时重绘。
     pub(crate) hover: Option<Element>,
+    /// 指针停在把手上时显示的上下插入按钮；离开按钮组后清除。
+    pub(crate) insert: Option<InsertButtons>,
     /// 正在拖动的单元。
     pub(crate) session: Option<BlockDrag>,
     /// 顶层块放下后等待按新解析结果滑到新位置时，放下所得的文档版本；文档此后再修改时
@@ -148,7 +210,7 @@ impl DragState {
     ///
     /// 拆分取自该解析结果对应的原文：放下后原文已改写、新解析尚未到达时，返回的仍是与旧排版
     /// 一致的拆分。
-    fn list_items(&self, app: &App, block: usize) -> Option<Rc<ListItems>> {
+    pub(super) fn list_items(&self, app: &App, block: usize) -> Option<Rc<ListItems>> {
         let serial = app.preview.markdown.parse_serial;
         {
             let cache = self.list_cache.borrow();
@@ -557,6 +619,70 @@ impl MarkdownPreview {
         ))
     }
 
+    /// 返回钉住单元 `element` 的上、下插入按钮矩形（窗口坐标）。
+    ///
+    /// 由 [`Self::handle_rect`] 每帧推导，不存绝对坐标，滚动或重排时自然跟随。按钮中心距把手
+    /// 中心距把手中心 21 逻辑像素；横向限制在预览区域内。
+    pub(crate) fn insert_button_rects(&self, app: &App, element: Element) -> Option<(Rect, Rect)> {
+        let handle = self.handle_rect(app, element)?;
+        let x = (handle.x + HANDLE / 2.0 - INSERT_BUTTON / 2.0).clamp(
+            self.area.x,
+            (self.area.right() - INSERT_BUTTON).max(self.area.x),
+        );
+        let above = Rect::new(
+            x,
+            handle.y - INSERT_GAP - INSERT_BUTTON,
+            INSERT_BUTTON,
+            INSERT_BUTTON,
+        );
+        let below = Rect::new(
+            x,
+            handle.bottom() + INSERT_GAP,
+            INSERT_BUTTON,
+            INSERT_BUTTON,
+        );
+        Some((above, below))
+    }
+
+    /// 返回上按钮、把手与下按钮合成的命中矩形（窗口坐标），四周外扩 [`INSERT_PAD`]。
+    ///
+    /// 外扩让按钮之间的 2px 缝隙和边缘不会因指针移动而让按钮组闪进闪出。
+    fn insert_cluster_rect(&self, app: &App, element: Element) -> Option<Rect> {
+        let handle = self.handle_rect(app, element)?;
+        let (above, below) = self.insert_button_rects(app, element)?;
+        let left = above.x.min(handle.x).min(below.x);
+        let right = above.right().max(handle.right()).max(below.right());
+        let top = above.y.min(handle.y).min(below.y);
+        let bottom = above.bottom().max(handle.bottom()).max(below.bottom());
+        Some(Rect::new(left, top, right - left, bottom - top).inset(-INSERT_PAD, -INSERT_PAD))
+    }
+
+    /// 返回当前帧把手应对的单元：插入按钮组显示期间，指针在按钮组内时用钉住的单元，
+    /// 不按坐标重新反查块（上方按钮可能越过块上边缘而落到上一个块）。
+    pub(crate) fn handle_element(&self, app: &App, x: f32, y: f32) -> Option<Element> {
+        if let Some(buttons) = self.drag.insert.as_ref()
+            && self
+                .insert_cluster_rect(app, buttons.element)
+                .is_some_and(|rect| rect.contains(x, y))
+        {
+            return Some(buttons.element);
+        }
+        self.element_at(app, x, y)
+    }
+
+    /// 返回窗口坐标 `(x, y)` 命中的插入按钮；只认上下两个按钮矩形，其余部分返回 `None`。
+    fn side_at(&self, app: &App, element: Element, x: f32, y: f32) -> Option<Side> {
+        let (above, below) = self.insert_button_rects(app, element)?;
+        let (above, below) = (above.intersect(self.area), below.intersect(self.area));
+        if above.contains(x, y) {
+            Some(Side::Above)
+        } else if below.contains(x, y) {
+            Some(Side::Below)
+        } else {
+            None
+        }
+    }
+
     /// 返回列表项放下后的滑动；动画已结束、块不匹配、文档已修改或新解析尚未到达时为 `None`。
     pub(crate) fn item_slide(&self, app: &App, block: usize) -> Option<ItemSlide> {
         let motion = self.drag.item_motion.as_ref()?;
@@ -799,20 +925,98 @@ pub(crate) fn fold_center(left: f32, has_numbers: bool, pad: f32) -> f32 {
 }
 
 impl App {
-    /// 更新指针下的可拖动单元；单元改变时重绘，以显示或隐藏把手。
+    /// 更新指针下的可拖动单元与插入按钮组；状态改变时重绘，以显示或隐藏把手与按钮。
     pub(in crate::app) fn track_markdown_drag_hover(&mut self, x: f32, y: f32) {
+        // 拖动中、设置关闭或解析未同步时没有按钮组，只保留原有的把手悬停逻辑。
+        if !shows_handles(self) || self.preview.markdown.drag.session.is_some() {
+            self.preview.markdown.drag.insert = None;
+            let element = self.preview.markdown.element_at(self, x, y);
+            if element != self.preview.markdown.drag.hover {
+                self.preview.markdown.drag.hover = element;
+                self.request_redraw();
+            }
+            return;
+        }
+
+        // 按钮组显示期间钉住单元：不在按钮组内重新按坐标反查块，只更新方向。
+        if self.preview.markdown.drag.insert.is_some() {
+            let element = self
+                .preview
+                .markdown
+                .drag
+                .insert
+                .as_ref()
+                .expect("刚刚检查过")
+                .element;
+            let inside = self
+                .preview
+                .markdown
+                .insert_cluster_rect(self, element)
+                .is_some_and(|rect| rect.contains(x, y));
+            if inside {
+                let hit = self.preview.markdown.side_at(self, element, x, y);
+                let changed = hit
+                    != self
+                        .preview
+                        .markdown
+                        .drag
+                        .insert
+                        .as_ref()
+                        .expect("按钮组仍存在")
+                        .over
+                        .map(|(side, _)| side);
+                // 先创建时钟再拿可变借用，避免同时借用 `self`。
+                let clock = changed.then(|| self.drag_clock(Duration::from_millis(120)));
+                if let Some(buttons) = self.preview.markdown.drag.insert.as_mut()
+                    && changed
+                {
+                    buttons.over = hit.zip(clock);
+                }
+                self.preview.markdown.drag.hover = Some(element);
+                if changed {
+                    self.request_redraw();
+                }
+                return;
+            }
+            self.preview.markdown.drag.insert = None;
+        }
+
+        // 只有指针落在把手矩形上才创建按钮组；顶层块与顶层列表项都可以。
         let element = self.preview.markdown.element_at(self, x, y);
+        if let Some(element) = element
+            && self
+                .preview
+                .markdown
+                .handle_rect(self, element)
+                .is_some_and(|rect| rect.contains(x, y))
+        {
+            let fade = self.drag_clock(Duration::from_millis(140));
+            self.preview.markdown.drag.insert = Some(InsertButtons::new(element, fade));
+        }
         if element != self.preview.markdown.drag.hover {
             self.preview.markdown.drag.hover = element;
             self.request_redraw();
         }
     }
 
+    /// 返回窗口坐标 `(x, y)` 处命中的插入按钮（钉住的单元与方向）。
+    ///
+    /// 命中矩形由钉住的单元重新推导，不按当前坐标反查块；顶层块与顶层列表项都接受。
+    pub(in crate::app) fn markdown_insert_at(&self, x: f32, y: f32) -> Option<(Element, Side)> {
+        let md = &self.preview.markdown;
+        if md.drag.session.is_some() || !shows_handles(self) || !drag_ready(self) {
+            return None;
+        }
+        let buttons = md.drag.insert.as_ref()?;
+        let element = buttons.element;
+        md.side_at(self, element, x, y).map(|side| (element, side))
+    }
+
     /// 返回窗口坐标 `(x, y)` 处的把手所在的单元。
     pub(in crate::app) fn markdown_handle_at(&self, x: f32, y: f32) -> Option<Element> {
         let md = &self.preview.markdown;
-        // 按当前位置重新查找单元：解析结果和块序号可能在上一次指针移动之后改变。
-        let element = md.element_at(self, x, y)?;
+        // 按钮组显示期间用钉住的单元，避免上方按钮越过块上边缘后跳到上一个块。
+        let element = md.handle_element(self, x, y)?;
         md.handle_rect(self, element)
             .filter(|rect| rect.contains(x, y))
             .map(|_| element)
@@ -933,7 +1137,8 @@ impl App {
         if !element_movable(self, element) {
             return;
         }
-        // 新的拖动从当前画面开始：清除上一次放下后的滑动、等待解析的浮动卡片和滑入标记。
+        // 新的拖动从当前画面开始：清除插入按钮和上一次放下后的滑动、等待解析的浮动卡片和滑入标记。
+        self.preview.markdown.drag.insert = None;
         self.preview.markdown.motion = None;
         self.preview.markdown.drag.item_motion = None;
         self.preview.markdown.drag.release = None;

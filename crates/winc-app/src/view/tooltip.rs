@@ -102,6 +102,22 @@ pub(super) fn draw_tooltip(app: &App, frame: &mut Frame<'_>) {
                     crate::layout::with_key(tool.label(), Some(tool.action())),
                 )
             }
+            // 插入块按钮：提示在目标块的上方还是下方插入。
+            Hover::MarkdownInsert(side) => {
+                use crate::app::preview::markdown::drag::Side;
+                let Some(rects) = app.hits.markdown_insert else {
+                    return;
+                };
+                let rect = match side {
+                    Side::Above => rects.0,
+                    Side::Below => rects.1,
+                };
+                let label = match side {
+                    Side::Above => t!("preview-markdown-insert-above"),
+                    Side::Below => t!("preview-markdown-insert-below"),
+                };
+                (rect, label.to_owned())
+            }
             // Markdown 预览中的链接：提示地址，脚注的编号提示脚注的内容；可编辑的预览中另起一行
             // 说明怎样打开。
             Hover::MarkdownLink(i) | Hover::MarkdownLinkText(i)

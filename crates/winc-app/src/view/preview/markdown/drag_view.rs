@@ -3,8 +3,9 @@
 use std::ops::Range;
 
 use super::*;
+use crate::app::animation::Clock;
 use crate::app::preview::markdown::MarkdownPreview;
-use crate::app::preview::markdown::drag::{self, Element, ItemSlide};
+use crate::app::preview::markdown::drag::{self, Element, ItemSlide, Side};
 
 /// 浮动卡片在内容左右两侧的留白（逻辑像素，取自调参）：略大于纵向留白 [`drag::CARD_PAD_Y`]，
 /// 卡片边缘不贴着文字。
@@ -137,22 +138,27 @@ pub(super) fn make_room(numbers: f32, (left, width): (f32, f32), right: f32) -> 
 ///
 /// 把手画在正文左侧的留白中，与单元的第一行对齐（见 [`drag::gutter`]）。插入位置框填在兄弟
 /// 单元让出的空位中（见 [`drag::BlockDrag::slot`]）；放置位置不改变顺序时不画。
-pub(super) fn draw(app: &App, frame: &mut Frame<'_>, area: Rect) {
-    let p = &*app.palette;
+pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
     let (mx, my) = app.mouse();
-    let md = &app.preview.markdown;
-    let Some(laid) = md.layout.as_ref() else {
+    if app.preview.markdown.layout.is_none() {
         return;
-    };
-    if md.drag.session.is_none()
+    }
+    if app.preview.markdown.drag.session.is_none()
         && app.cursor_inside()
-        && let Some(element) = md.element_at(app, mx, my)
-        && let Some(rect) = md.handle_rect(app, element)
+        && let Some(element) = app.preview.markdown.handle_element(app, mx, my)
+        && let Some(rect) = app.preview.markdown.handle_rect(app, element)
     {
+        let p = &*app.palette;
         draw_grip(frame, p, rect, rect.contains(mx, my), area);
     }
-    let Some(drag) = md.drag.session.as_ref() else {
+    // 插入按钮画在把手之后：是浮层，但不盖住把手本体的点击判定。命中的矩形也在这里写入。
+    draw_insert_buttons(app, frame, area);
+
+    let Some(drag) = app.preview.markdown.drag.session.as_ref() else {
+        let p = &*app.palette;
+        let md = &app.preview.markdown;
         if let Some(card) = md.drag.drop_card.as_ref() {
+            let laid = md.layout.as_ref().expect("上面已检查排版存在");
             let view = CardView {
                 block: card.block,
                 left: card.left,
@@ -166,6 +172,9 @@ pub(super) fn draw(app: &App, frame: &mut Frame<'_>, area: Rect) {
         }
         return;
     };
+    let md = &app.preview.markdown;
+    let laid = md.layout.as_ref().expect("上面已检查排版存在");
+    let p = &*app.palette;
     let origin = area.y + laid.pad - drawn_scroll(md.scroll());
     let lifted = drag.lifted();
     // 先画插入位置框，浮动卡片经过时盖在框上；抬起时淡入。
@@ -400,6 +409,78 @@ fn draw_grip(frame: &mut Frame<'_>, p: &Palette, rect: Rect, over: bool, clip: R
             let dot = Rect::new(x + col as f32 * step, y + row as f32 * step, DOT, DOT);
             frame.rect_clipped(dot, DOT / 2.0, color, clip);
         }
+    }
+}
+
+/// 绘制钉住单元的上、下插入按钮，并把两个按钮的命中矩形写入 `app.hits`。
+///
+/// 几何每帧由钉住的单元推导；淡入和「横线→加号」的进度只读时钟，不在此推进。解析变脏使
+/// 按钮的几何不存在时，清掉按钮组和命中矩形，避免画出对不上原文的位置。
+fn draw_insert_buttons(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
+    let Some(buttons) = app.preview.markdown.drag.insert.as_ref() else {
+        app.hits.markdown_insert = None;
+        return;
+    };
+    let (element, fade, over) = (buttons.element, buttons.fade, buttons.over);
+    let Some((above, below)) = app.preview.markdown.insert_button_rects(app, element) else {
+        app.preview.markdown.drag.insert = None;
+        app.hits.markdown_insert = None;
+        return;
+    };
+    let alpha = fade.map_or(1.0, |clock| clock.progress());
+    let p = &*app.palette;
+    frame.with_opacity(alpha, |frame| {
+        draw_insert_button(frame, p, above, area, over, Side::Above);
+        draw_insert_button(frame, p, below, area, over, Side::Below);
+    });
+    app.hits.markdown_insert = Some((above.intersect(area), below.intersect(area)));
+}
+
+/// 绘制单个插入按钮：横线保持，竖线按 `t` 从中心长出，笔画由次要文字色过渡到正文色。
+///
+/// `Color::alpha` 是覆盖不透明度而不是按比例缩放：`p.hover` 在深色主题下已经是 5% 的白，
+/// 再取 `.alpha(0.55)` 会变成 55% 白的实心圆，把笔画盖住。因此底色直接用调色板里的
+/// `p.hover`，淡入交给半径从 0 长大；笔画改用 `Color::mix` 过渡到高对比的 `p.text`。
+fn draw_insert_button(
+    frame: &mut Frame<'_>,
+    p: &Palette,
+    rect: Rect,
+    clip: Rect,
+    over: Option<(Side, Option<Clock>)>,
+    side: Side,
+) {
+    let t = match over {
+        Some((hovered, clock)) if hovered == side => clock.map_or(1.0, |clock| clock.progress()),
+        _ => 0.0,
+    };
+    let (cx, cy) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+    if t > 0.0 {
+        let r = (rect.w / 2.0) * t;
+        frame.rect_clipped(
+            Rect::new(cx - r, cy - r, r * 2.0, r * 2.0),
+            r,
+            p.hover,
+            clip,
+        );
+    }
+    let length = 7.0 + 4.0 * t;
+    let thick = 1.8;
+    let color = p.text_muted.mix(p.text, t);
+    let radius = thick / 2.0;
+    frame.rect_clipped(
+        Rect::new(cx - length / 2.0, cy - thick / 2.0, length, thick),
+        radius,
+        color,
+        clip,
+    );
+    if t > 0.0 {
+        let span = length * t;
+        frame.rect_clipped(
+            Rect::new(cx - thick / 2.0, cy - span / 2.0, thick, span),
+            radius,
+            color,
+            clip,
+        );
     }
 }
 

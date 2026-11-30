@@ -237,6 +237,16 @@ impl Markdown {
         {
             return None;
         }
+        // `with_blank_lines_inner` 把连续空行段的首尾两行留作分隔。窗口若从空行开始，
+        // 段首可能落在窗口之外，局部解析与全文解析会多出一个空段落。回退全文解析。
+        if old_start > 0
+            && window
+                .lines()
+                .next()
+                .is_some_and(|line| line.trim().is_empty())
+        {
+            return None;
+        }
         // 前一块是列表时，窗口的开头可能接在列表之后。
         let list = |b: &Block| matches!(b, Block::List(..));
         if first > 0 && list(&self.blocks[first - 1]) && may_continue_list(&window) {

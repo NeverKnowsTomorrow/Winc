@@ -297,6 +297,7 @@ impl App {
             Target::MarkdownToc(target) => Hover::MarkdownToc(target),
             Target::MarkdownText(Some(link)) => Hover::MarkdownLinkText(link),
             Target::ImageHandle => Hover::ImageHandle,
+            Target::MarkdownInsert(_, side) => Hover::MarkdownInsert(side),
             Target::MarkdownHandle(_) => Hover::None,
             Target::MarkdownText(None) | Target::PdfThumb(_) | Target::Picture | Target::Table => {
                 Hover::None
@@ -664,6 +665,11 @@ impl App {
         }
         if self.log_active() && self.log_parts().details.contains(x, y) {
             return Target::LogText;
+        }
+        // 插入按钮先于把手和标题指示条判断：按钮浮在把手的正上、正下方，窄窗口中与标题列表
+        // 的点击范围可能重叠，被抢走后按钮会点不到。
+        if let Some((element, side)) = self.markdown_insert_at(x, y) {
+            return Target::MarkdownInsert(element, side);
         }
         // 块的拖动把手位于正文左侧的留白中，先于标题指示条判断：窄窗口中两者的点击范围可能
         // 重叠。展开的标题列表已在 `MarkdownPreview::element_at` 中排除。
@@ -1199,6 +1205,7 @@ impl App {
                     crate::app::preview::markdown::TocTarget::Heading(_)
                         | crate::app::preview::markdown::TocTarget::Pin
                 )
+                | Hover::MarkdownInsert(_)
         ) || self.terminal.link.is_some()
             || self.pointer.link.is_some()
             || matches!(target, Target::Panel(Hover::Panel(PanelButton::OpenFolder)))
@@ -1297,6 +1304,11 @@ pub(super) enum Target {
     MarkdownText(Option<usize>),
     /// Markdown 预览中可拖动单元的把手。
     MarkdownHandle(crate::app::preview::markdown::drag::Element),
+    /// Markdown 预览拖动把手上、下方的插入块按钮：钉住的单元与方向。
+    MarkdownInsert(
+        crate::app::preview::markdown::drag::Element,
+        crate::app::preview::markdown::drag::Side,
+    ),
     /// 可编辑的预览中图片的把手。
     ImageHandle,
     /// 标签，参数为标签下标与是否位于关闭按钮上。

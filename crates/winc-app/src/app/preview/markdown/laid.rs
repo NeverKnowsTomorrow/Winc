@@ -230,34 +230,8 @@ impl Before {
         reordered: bool,
     ) -> crate::app::preview::markdown::Moves {
         let (old, new) = (&self.blocks, &laid.blocks);
-        let matched: Vec<Option<usize>> = if reordered && old.len() == new.len() {
-            // 拖动块之后文字只是换了顺序：按内容找到各块原来的位置，被拖的块从原处滑到
-            // 新位置，其余的块让位。内容相同的块按原来的先后取用，重复的段落不会互换位置。
-            let mut old_by_content: HashMap<u64, Vec<usize>> = HashMap::new();
-            for (j, block) in old.iter().enumerate() {
-                old_by_content
-                    .entry(block.entry.content)
-                    .or_default()
-                    .push(j);
-            }
-            for indices in old_by_content.values_mut() {
-                indices.reverse();
-            }
-            let by_content: Vec<Option<usize>> = (0..laid.blocks.len())
-                .map(|i| {
-                    old_by_content
-                        .get_mut(&laid.blocks[i].content)
-                        .and_then(Vec::pop)
-                })
-                .collect();
-            if by_content.iter().all(Option::is_some) {
-                by_content
-            } else {
-                (0..new.len()).map(Some).collect()
-            }
-        } else if old.len() == new.len() {
-            (0..new.len()).map(Some).collect()
-        } else {
+        // 块数不变时按序号对应首尾相同的块，中间新增的块留空随前一块移动。
+        let head_tail = || {
             let same = |i: usize, j: usize| new[i].hash == old[j].entry.hash;
             let short = old.len().min(new.len());
             let head = (0..short).take_while(|&i| same(i, i)).count();
@@ -274,7 +248,34 @@ impl Before {
                         None
                     }
                 })
-                .collect()
+                .collect::<Vec<_>>()
+        };
+        let matched: Vec<Option<usize>> = if reordered {
+            // 拖动块之后文字只是换了顺序：按内容找到各块原来的位置，被拖的块从原处滑到
+            // 新位置，其余的块让位。空段落块的增减会让块数变化，能按内容对应的仍对应，
+            // 未对应的新块随前一块移动。内容相同的块按原来的先后取用，不互换位置。
+            let mut old_by_content: HashMap<u64, Vec<usize>> = HashMap::new();
+            for (j, block) in old.iter().enumerate() {
+                old_by_content
+                    .entry(block.entry.content)
+                    .or_default()
+                    .push(j);
+            }
+            for indices in old_by_content.values_mut() {
+                indices.reverse();
+            }
+            let by_content: Vec<Option<usize>> = (0..new.len())
+                .map(|i| old_by_content.get_mut(&new[i].content).and_then(Vec::pop))
+                .collect();
+            if by_content.iter().any(Option::is_some) {
+                by_content
+            } else {
+                head_tail()
+            }
+        } else if old.len() == new.len() {
+            (0..new.len()).map(Some).collect()
+        } else {
+            head_tail()
         };
         let mut from = Vec::with_capacity(new.len());
         let mut last = 0.0;
@@ -1385,4 +1386,110 @@ pub(crate) fn anchor_box(app: &App, anchor: &str) -> Option<(f32, f32)> {
         }?;
         Some((top + y, h))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 构造一个只带哈希、没有绘制项的块，供 [`Before::motion`] 的对应逻辑测试用。
+    fn entry(hash: u64, content: u64) -> BlockEntry {
+        BlockEntry {
+            hash,
+            content,
+            block: Arc::new(LaidBlock::new(
+                0.0,
+                Vec::new(),
+                Vec::new(),
+                "".into(),
+                0,
+                Box::default(),
+            )),
+        }
+    }
+
+    /// 构造一份只有块与位置、其余字段留空的排版结果。
+    fn laid(blocks: Vec<BlockEntry>, tops: Vec<f32>) -> Laid {
+        Laid {
+            key: Key {
+                width: 100.0,
+                base: 16.0,
+                text: Color::hex(0),
+                background: Color::hex(0),
+                images: 0,
+                numbers: false,
+                tall: 100.0,
+                bleed: (0.0, 0.0),
+            },
+            source: 0,
+            blocks,
+            tops,
+            starts: Vec::new(),
+            chars: 0,
+            lines: Vec::new(),
+            ranges: Vec::new(),
+            live: None,
+            caret: std::cell::Cell::new(None),
+            upstream: std::cell::Cell::new(None),
+            height: 0.0,
+            left: 0.0,
+            pad: 0.0,
+            hscroll: HashMap::new(),
+            followed: None,
+            stale: Vec::new(),
+            near: None,
+            sections: Vec::new(),
+        }
+    }
+
+    /// 拖动换序又改变块数时，只有部分新块能按内容对应到旧块：仍用内容对应（`any` 放宽），
+    /// 被拖的块与让位的块都从旧位置滑到新位置，未对应的新增块随前一块移动。若回退到
+    /// `head_tail`，换序后首尾哈希都对不上，偏移全为 0，放下就没有滑动动画。
+    #[test]
+    fn reordered_with_partial_content_matches_still_slides_the_matched_blocks() {
+        // 旧排版：甲(A)、空段落(B)、乙(C)、丙(D)，位置依次 0/10/20/30。
+        let old = Before {
+            blocks: vec![
+                BeforeBlock {
+                    entry: entry(0xA, 0xA),
+                    top: 0.0,
+                },
+                BeforeBlock {
+                    entry: entry(0xB, 0xB),
+                    top: 10.0,
+                },
+                BeforeBlock {
+                    entry: entry(0xC, 0xC),
+                    top: 20.0,
+                },
+                BeforeBlock {
+                    entry: entry(0xD, 0xD),
+                    top: 30.0,
+                },
+            ],
+            revision: Some(1),
+        };
+        // 新排版：甲被拖到末尾，文首多出一个空段落（第二块没有对应的旧块），乙、丙位置不变。
+        let new = laid(
+            vec![
+                entry(0xB, 0xB),
+                entry(0xB, 0xB),
+                entry(0xC, 0xC),
+                entry(0xD, 0xD),
+                entry(0xA, 0xA),
+            ],
+            vec![0.0, 10.0, 20.0, 30.0, 40.0],
+        );
+        let moves = old.motion(&new, 0.0, Color::hex(0), true, true);
+        assert_eq!(
+            moves.matched,
+            vec![Some(1), None, Some(2), Some(3), Some(0)],
+            "只有第二块无法按内容对应"
+        );
+        assert_eq!(
+            moves.from,
+            vec![10.0, 10.0, 0.0, 0.0, -40.0],
+            "甲从顶部滑到末尾，文首空段落从旧位置滑来，新增块随前一块，乙丙不动"
+        );
+    }
 }

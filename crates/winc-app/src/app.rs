@@ -586,6 +586,8 @@ pub enum Hover {
     ImageHandle,
     /// Markdown 预览左侧的标题指示条或展开的标题列表。
     MarkdownToc(crate::app::preview::markdown::TocTarget),
+    /// Markdown 预览拖动把手上、下方的插入块按钮。
+    MarkdownInsert(crate::app::preview::markdown::drag::Side),
     /// PDF 预览右下角工具栏上的按钮。
     PdfTool(crate::app::preview::pdf::PdfTool),
     /// LaTeX 预览右上角的编译状态（有错误时）。
@@ -717,6 +719,7 @@ impl Hover {
                 | Hover::ViewTab(_)
                 | Hover::Outline(OutlineTarget::FoldAll)
                 | Hover::MarkdownToc(preview::markdown::TocTarget::Pin)
+                | Hover::MarkdownInsert(_)
                 | Hover::MarkdownLink(_)
                 | Hover::MarkdownLinkText(_)
                 | Hover::Search(_)

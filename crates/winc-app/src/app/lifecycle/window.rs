@@ -34,6 +34,10 @@ impl App {
         if self.tabs.width_lock.take().is_some() {
             self.request_redraw();
         }
+        if self.preview.markdown.drag.insert.take().is_some() {
+            self.preview.markdown.drag.hover = None;
+            self.request_redraw();
+        }
         self.set_hover(Hover::None);
     }
 

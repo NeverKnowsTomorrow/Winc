@@ -147,6 +147,17 @@ fn blank_lines_at_the_end_stay_in_step() {
     check(doc, at(doc, " two", false), "#", true);
 }
 
+/// 插入块后的三行连续空行：在中间的空块里打字、回车，局部重解析的结果都与全文解析
+/// 逐项相同（多余的空段落立即消失）。
+#[test]
+fn typing_into_an_inserted_blank_block_matches_a_full_parse() {
+    let doc = "甲\n\n\n\n乙\n";
+    let at = doc.find("\n\n\n\n").unwrap() + 2;
+    check(doc, at..at, "测试", true);
+    check(doc, at..at, "x", true);
+    check(doc, at..at, "\n", true);
+}
+
 #[test]
 fn a_window_over_the_limit_is_parsed_in_full() {
     let doc = "first\n\nsecond paragraph\n\nthird\n";

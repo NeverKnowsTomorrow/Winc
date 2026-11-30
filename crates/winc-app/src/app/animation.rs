@@ -469,6 +469,10 @@ impl App {
         settle(&mut self.terminal.motion, |m| m.clock);
         settle(&mut self.terminal.grow, |c| *c);
         settle(&mut self.preview.markdown.motion, |m| m.clock);
+        // 插入按钮的淡入和加号形变结束后把时钟收敛到终态，最后一帧按完整形状绘制。
+        if let Some(buttons) = &mut self.preview.markdown.drag.insert {
+            buttons.settle();
+        }
         settle(&mut self.http.finished, |f| f.clock);
         self.status.motion.settle();
     }
@@ -594,6 +598,13 @@ impl App {
             || self.scrollbars_animating()
             || self.preview.markdown.motion.is_some()
             || self.preview.markdown.drag.item_motion.is_some()
+            || self
+                .preview
+                .markdown
+                .drag
+                .insert
+                .as_ref()
+                .is_some_and(crate::app::preview::markdown::drag::InsertButtons::animating)
             || self
                 .preview
                 .markdown

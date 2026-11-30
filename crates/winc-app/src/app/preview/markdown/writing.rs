@@ -223,6 +223,143 @@ impl App {
         self.replace_lines(line, line, &text, head + at..head + at);
     }
 
+    /// 在拖动把手的插入按钮处插入空单元：顶层块插入空段落块，列表项插入同级空列表项。
+    ///
+    /// 只对可拖动、非拖动中、可编辑且解析已同步的单元生效。`replace_lines` 负责 CRLF、UTF-8
+    /// 边界、选区与撤销合并，`finish_writing` 负责把光标显示在新单元里；一次撤销即可恢复。
+    pub(in crate::app) fn insert_markdown_block(
+        &mut self,
+        element: crate::app::preview::markdown::drag::Element,
+        side: crate::app::preview::markdown::drag::Side,
+    ) {
+        use crate::app::preview::markdown::drag::{Element, Side, element_movable};
+
+        if !element_movable(self, element)
+            || self.preview.markdown.drag.session.is_some()
+            || !self
+                .editor
+                .active()
+                .is_some_and(|doc| doc.edits_text() && doc.readonly_reason().is_none())
+        {
+            return;
+        }
+        let block = element.block();
+        let Some(range) = self
+            .preview
+            .markdown
+            .layout
+            .as_ref()
+            .and_then(|laid| laid.ranges.get(block))
+            .cloned()
+        else {
+            return;
+        };
+        let Some(rope) = self.editor.active().and_then(|doc| doc.text().rope()) else {
+            return;
+        };
+        let len = rope.len_bytes();
+        // 列表项的插入点来自同一份解析结果的列表拆分；块仍用原来的块边界。
+        let items = match element {
+            Element::Item { .. } => self.preview.markdown.drag.list_items(self, block),
+            Element::Block(_) => None,
+        };
+        let byte = match element {
+            Element::Block(_) => match side {
+                Side::Above => range.start.min(len),
+                Side::Below => range.end.saturating_sub(1).min(len),
+            },
+            Element::Item { item, .. } => {
+                let Some(items) = items.as_ref() else {
+                    return;
+                };
+                let Some(item_range) = items.ranges.get(item) else {
+                    return;
+                };
+                let offset = match side {
+                    Side::Above => item_range.start,
+                    Side::Below => item_range.end,
+                };
+                (range.start + offset).min(len)
+            }
+        };
+        // 范围来自解析结果；落在 UTF-8 字符中间时直接返回，不改写原文。
+        if rope.get_byte_slice(byte..byte).is_none() {
+            return;
+        }
+        let mut line = rope.byte_to_line(byte);
+        // 列表末项的「下方」插入点可能落在列表之后的分隔空行之后（`split_list_items` 的末项范围
+        // 会带上这些空行）：回退到当前项正文末行的下一行，新项才紧跟列表，后面的段落仍由空行
+        // 分隔，不会被当成新项的懒续行吞进去。紧凑列表里插入点就是下一项行首，回退不生效。
+        if let (Element::Item { item, .. }, Side::Below) = (element, side)
+            && let Some(items) = items.as_ref()
+            && let Some(item_range) = items.ranges.get(item)
+        {
+            let first = rope.byte_to_line((range.start + item_range.start).min(len));
+            while line > first + 1 && line_text(rope, line - 1).trim().is_empty() {
+                line -= 1;
+            }
+        }
+        let original = line_text(rope, line);
+        let (first, last, text, caret) = match element {
+            Element::Block(_) => {
+                // 连续插入时不能每次都机械补固定行数：那会让插入点所在的连续空行段每次
+                // 净增两行，blank.rs 因此每次多画一个空块（用户连点两次看到三个空块）。
+                // 先量出插入点已有的连续空行段长度 existing，按「恰好新增一个空块」推算
+                // 目标段长 target，只补差额；再把整段连同一个锚点行一起重写，让光标落在
+                // 最后新增的那个空块上；整段首尾各留一行分隔，新块不与前后正文合并。
+                let lines = rope.len_lines();
+                let blank = |l: usize| l < lines && line_text(rope, l).trim().is_empty();
+                match side {
+                    Side::Above => {
+                        // 从目标块首行往前量出连续空行段；段紧贴文首时按文首段单独定目标
+                        // 段长，否则按块间段定。
+                        let mut existing = 0;
+                        while line > existing && blank(line - existing - 1) {
+                            existing += 1;
+                        }
+                        let first = line - existing;
+                        let target = blank_target(existing, first == 0);
+                        let text = format!("{}{original}", "\n".repeat(target));
+                        (first, line, text, target - 2)
+                    }
+                    Side::Below => {
+                        // 从当前块末行往后量出连续空行段（含文末虚行，即原来被吞掉的空行）。
+                        let mut existing = 0;
+                        while blank(line + 1 + existing) {
+                            existing += 1;
+                        }
+                        let last = line + existing;
+                        let target = blank_target(existing, false);
+                        let text = format!("{original}{}", "\n".repeat(target));
+                        (line, last, text, original.len() + target - 1)
+                    }
+                }
+            }
+            Element::Item { item, .. } => {
+                let Some(items) = items.as_ref() else {
+                    return;
+                };
+                let Some(item_range) = items.ranges.get(item) else {
+                    return;
+                };
+                // 从当前项首行复制缩进和标记：缩进决定层级，标记决定是否有序与任务框。
+                let first = rope.byte_to_line((range.start + item_range.start).min(len));
+                let Some(prefix) = list_item_prefix(&line_text(rope, first)) else {
+                    return;
+                };
+                // 空列表项的光标停在记号行末尾（empty_item 的 anchor），不是下一行的行首。
+                (line, line, format!("{prefix}\n{original}"), prefix.len())
+            }
+        };
+        self.replace_lines(first, last, &text, caret..caret);
+        // `finish_writing` 已负责光标、闪烁和可见性；这里只清理插入按钮组与选区。
+        self.preview.markdown.drag.insert = None;
+        self.preview.markdown.drag.hover = None;
+        self.preview.markdown.selection = None;
+        self.focus = crate::app::Focus::Editor;
+        self.request_redraw();
+    }
+
     /// 写作命令改完之后：选中 `select`（字符位置），可编辑的预览中显示光标所在块的原文。
     fn finish_writing(&mut self, (a, b): (usize, usize)) {
         if let Some(doc) = self.editor.active_mut() {
@@ -237,6 +374,66 @@ impl App {
         self.ensure_caret_visible();
         self.request_redraw();
     }
+}
+
+/// 连续插入时插入点所在空行段的目标长度：让这次插入「恰好新增一个空块」。
+///
+/// `existing` 是段长。`leading` 表示这是文首连续空行段（段长 0/1/2/3 分别显示
+/// 0/1/1/2 个空块），其余是块间段（段长 0/1/2/3/4 分别显示 0/0/0/1/2 个空块：
+/// 段长 >= 2 时首尾各一行留作分隔，中间才可停光标）。目标段长取「比当前恰好多一个
+/// 空块」的最小值，因此连续插入 k 次时段长只按每次 +1 增长、预览里恰好 k 个空块，
+/// 不会像机械补固定行数那样每次多画一个空块。
+fn blank_target(existing: usize, leading: bool) -> usize {
+    match (leading, existing) {
+        (true, 0) => 2,
+        (true, 1 | 2) => 3,
+        (false, 0..=2) => 3,
+        _ => existing + 1,
+    }
+}
+
+/// 返回新列表项复用的标记前缀：缩进 + 标记 + 标记后空白（+ 未勾选的任务框）。
+///
+/// 缩进必须保留，否则新项脱离同级列表；任务框必须保留，否则任务项退化成普通列表项。有序
+/// 列表沿用当前项的编号：显示编号由首项决定并递增，源码里的中间编号不参与渲染（见测试的
+/// 已知行为说明）。
+fn list_item_prefix(first: &str) -> Option<String> {
+    let indent = first.len() - first.trim_start_matches([' ', '\t']).len();
+    let rest = first.get(indent..)?;
+    let bytes = rest.as_bytes();
+    let marker = match *bytes.first()? {
+        b'-' | b'*' | b'+' => 1,
+        b'0'..=b'9' => {
+            let digits = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
+            match bytes.get(digits) {
+                Some(b'.' | b')') => digits + 1,
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    let after = rest.get(marker..)?;
+    let spaces = after.len() - after.trim_start_matches([' ', '\t']).len();
+    let mut prefix = String::with_capacity(first.len() + 4);
+    prefix.push_str(&first[..indent]);
+    prefix.push_str(&rest[..marker]);
+    // 标记后至少留一个空格，否则新行不会被解析成列表项。
+    if spaces > 0 {
+        prefix.push_str(&after[..spaces]);
+    } else {
+        prefix.push(' ');
+    }
+    let content = &after[spaces..];
+    if matches!(content.get(..3), Some("[ ]" | "[x]" | "[X]"))
+        && content
+            .as_bytes()
+            .get(3)
+            .is_none_or(|b| b.is_ascii_whitespace())
+    {
+        // 新项为空，保留任务框但不勾选。
+        prefix.push_str("[ ] ");
+    }
+    Some(prefix)
 }
 
 /// 光标 `at`（字符位置）所在的段落：前后到空行为止的首行和末行，各方向最多看

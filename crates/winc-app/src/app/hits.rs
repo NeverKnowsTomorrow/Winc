@@ -111,6 +111,8 @@ pub struct Hits {
     pub(crate) markdown_toc_blocks: Vec<usize>,
     /// 上一帧 Markdown 预览左侧行号栏（含与正文的间距）的宽度，拖动把手据此定位。
     pub(crate) markdown_numbers: f32,
+    /// 上一帧绘制的上方/下方插入按钮的命中矩形。
+    pub(crate) markdown_insert: Option<(Rect, Rect)>,
     /// PDF 预览缩略图栏中各页的位置，以及点击后正文滚动到的位置（逻辑像素）。
     pub(crate) pdf_thumbs: Vec<(Rect, f32)>,
     /// PDF 预览右下角工具栏上各按钮的位置。
@@ -179,6 +181,7 @@ impl Hits {
             markdown_toc_tops,
             markdown_toc_blocks,
             markdown_numbers,
+            markdown_insert,
             suggest_card,
             suggest,
             selection_card,
@@ -193,6 +196,7 @@ impl Hits {
             http_runs,
         } = self;
         *markdown_numbers = 0.0;
+        *markdown_insert = None;
         start.clear();
         *suggest_card = None;
         *selection_card = None;

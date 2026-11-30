@@ -1122,14 +1122,55 @@ fn extra_blank_lines_become_empty_paragraphs() {
         .filter(|(b, _)| matches!(b, Block::Paragraph(i) if i.text.is_empty()))
         .map(|(_, &l)| l)
         .collect();
-    // 文首的两个空行，「乙」之后第一个空行以外的两个；文末的换行不算。
-    assert_eq!(empty, [0, 1, 6, 7]);
+    // 文首两个空行的末行留作下一块之前的分隔，只剩行 0 一个空段落；「乙」之后三个空行的
+    // 中间一个（行 6）。文末的换行不算。
+    assert_eq!(empty, [0, 6]);
     assert!(md.lines.is_sorted());
     assert!(md.leaves.is_sorted_by_key(|l| l.range.start));
     let slot = &md.ranges[md.lines.iter().position(|&l| l == 6).unwrap()];
     assert!(slot.is_empty() && text[slot.start..].starts_with("\n\n丙"));
-    // 列表之后的空行同样计算，块之间只有一个空行时不变。
+    // 规则统一后，连续两个空行（段长 2）的首尾都留作分隔，不再显示可停光标的空段落：
+    // 列表之后、文末这两段都不产生空块，乙丙之间只有一个空行同样不产生，只剩原来三个块。
     let text = "- 甲\n\n\n乙\n\n丙\n\n";
     let md = parse(text).with_blank_lines(text);
-    assert_eq!(md.blocks.len(), 5);
+    assert_eq!(md.blocks.len(), 3);
+}
+
+/// 连续空行段的首尾两行是分隔，只有中间的行成为空段落；块间段长 1/2/3/4 分别
+/// 生成 0/0/1/2 个空段落（段长 >= 2 时首尾各留一行，段长 2 不再是可停光标的空段落，
+/// 这是规则统一后的预期变化）。文首段没有上一块，段长 1/2/3 分别生成 1/1/2 个空段落。
+/// 每个空段落都有可停光标的空叶子块。
+#[test]
+fn blank_runs_keep_their_first_and_last_lines_as_separators() {
+    let check = |text: &str, slots: Vec<usize>, label: &str| {
+        let md = parse(text).with_blank_lines(text);
+        let empty: Vec<usize> = (md.blocks.iter().zip(&md.lines))
+            .filter(|(b, _)| matches!(b, Block::Paragraph(i) if i.text.is_empty()))
+            .map(|(_, &l)| l)
+            .collect();
+        assert_eq!(empty, slots, "{label}：{text:?}");
+        let ranges: Vec<Range<usize>> = (md.blocks.iter().zip(&md.ranges))
+            .filter(|(b, _)| matches!(b, Block::Paragraph(i) if i.text.is_empty()))
+            .map(|(_, r)| r.clone())
+            .collect();
+        for range in ranges {
+            assert!(
+                md.leaves
+                    .iter()
+                    .any(|l| l.range == range && l.prose && !l.table),
+                "{label} 的空段落应有可停光标的叶子块：{text:?}"
+            );
+        }
+    };
+    // 块间段：前面是「甲」块，段首留作上一块之后的分隔；段长 2 时段末也留作分隔，
+    // 不再显示可停光标的空段落（vec![]）。
+    for (n, slots) in [(1, vec![]), (2, vec![]), (3, vec![2]), (4, vec![2, 3])] {
+        let text = format!("甲{}乙\n", "\n".repeat(n + 1));
+        check(&text, slots, &format!("块间段长 {n}"));
+    }
+    // 文首段：没有上一块，段长 >= 2 时末行留作下一块之前的分隔。
+    for (n, slots) in [(1, vec![0]), (2, vec![0]), (3, vec![0, 1])] {
+        let text = format!("{}甲\n", "\n".repeat(n));
+        check(&text, slots, &format!("文首段长 {n}"));
+    }
 }

@@ -7,7 +7,7 @@ use super::*;
 
 /// 在可编辑的预览中按下 `key`（`cmd` 为真时同时按住 ⌘），未处理时按编辑区的处理执行，
 /// 之后等待排版。
-fn press(app: &mut App, key: NamedKey, cmd: bool) {
+pub(super) fn press(app: &mut App, key: NamedKey, cmd: bool) {
     let key = Key::Named(key);
     if !app.markdown_key(&key, cmd) {
         match key {
@@ -34,14 +34,15 @@ fn press(app: &mut App, key: NamedKey, cmd: bool) {
 fn extra_blank_lines_show_and_hold_the_caret() {
     let (mut app, dir) = live_doc("md-blank-lines", "甲\n\n乙\n\n\n\n丙\n");
     let laid = app.preview.markdown.layout.as_ref().unwrap();
-    assert_eq!(laid.blocks.len(), 5);
-    // 「乙」与「丙」之间多出两个空行，比「甲」「乙」之间多两行的高度。
-    let (one, three) = (laid.tops[1] - laid.tops[0], laid.tops[4] - laid.tops[1]);
-    assert!(three - one > laid.key.base * 2.0, "{one} {three}");
+    assert_eq!(laid.blocks.len(), 4);
+    // 「乙」与「丙」之间三个空行的首尾是分隔，中间多出一个空行，比「甲」「乙」之间多一行的高度。
+    let (one, three) = (laid.tops[1] - laid.tops[0], laid.tops[3] - laid.tops[1]);
+    assert!(three - one > laid.key.base, "{one} {three}");
 
     put_caret(&mut app, "乙", true);
     let mut ys = vec![caret_screen_y(&app)];
-    for expected in ["乙\n\n|\n\n丙", "乙\n\n\n|\n丙", "乙\n\n\n\n|丙"] {
+    // 三个空行的首尾是分隔，只有中间一行显示为空段落：→ 不会停在分隔空行上。
+    for expected in ["乙\n\n|\n\n丙", "乙\n\n\n\n|丙"] {
         press(&mut app, NamedKey::ArrowRight, false);
         assert!(with_caret(&app).contains(expected), "{}", with_caret(&app));
         ys.push(caret_screen_y(&app));
@@ -52,48 +53,31 @@ fn extra_blank_lines_show_and_hold_the_caret() {
     );
     press(&mut app, NamedKey::ArrowLeft, false);
     assert!(
-        with_caret(&app).contains("乙\n\n\n|\n丙"),
+        with_caret(&app).contains("乙\n\n|\n\n丙"),
         "{}",
         with_caret(&app)
     );
     press(&mut app, NamedKey::ArrowUp, false);
     assert!(
-        with_caret(&app).contains("乙\n\n|\n\n丙"),
+        with_caret(&app).contains("|乙\n\n\n\n丙"),
         "{}",
         with_caret(&app)
     );
 
-    // 退格逐行去掉空行：第一个空行上时光标回到上一段的末尾。
+    // 退格：分隔空行不显示、不占光标位置，从「丙」行首退格直接回到上一段末尾。
     put_caret(&mut app, "丙", false);
     press(&mut app, NamedKey::Backspace, false);
-    assert!(
-        with_caret(&app).contains("乙\n\n\n|丙"),
-        "{}",
-        with_caret(&app)
-    );
-    press(&mut app, NamedKey::ArrowLeft, false);
-    press(&mut app, NamedKey::Backspace, false);
-    assert!(
-        with_caret(&app).contains("乙|\n\n丙"),
-        "{}",
-        with_caret(&app)
-    );
+    assert!(with_caret(&app).contains("乙|丙"), "{}", with_caret(&app));
     // 段落末尾回车：新的空行上有光标，其后不多出空行。
     press(&mut app, NamedKey::Enter, false);
     assert!(
-        with_caret(&app).contains("乙\n\n|\n丙"),
+        with_caret(&app).contains("乙\n\n|丙"),
         "{}",
         with_caret(&app)
     );
     assert_eq!(
         app.preview.markdown.layout.as_ref().unwrap().blocks.len(),
-        4
-    );
-    press(&mut app, NamedKey::Delete, false);
-    assert!(
-        with_caret(&app).contains("乙\n\n|丙"),
-        "{}",
-        with_caret(&app)
+        3
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -105,7 +89,8 @@ fn enter_at_the_start_of_a_heading_keeps_it() {
     press(&mut app, NamedKey::Enter, false);
     assert_eq!(with_caret(&app), "段落\n\n\n## |标题\n");
     let laid = app.preview.markdown.layout.as_ref().unwrap();
-    assert_eq!(laid.blocks.len(), 3);
+    // 规则统一后，段落与标题之间连续两个空行首尾都留作分隔，不再显示可停光标的空段落。
+    assert_eq!(laid.blocks.len(), 2);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -134,9 +119,12 @@ fn command_enter_toggles_task_items() {
 }
 
 /// 光标停在空行上、在空行上输入第一个字时，各块的位置和高度不变。
+///
+/// 规则统一后，段长 2 的连续空行首尾都留作分隔、不再是可停光标的空段落；这里用段长 3
+/// 的样本，中间一行仍是空段落，以保留「空行上输入时排版不变」的验证意图。
 #[test]
 fn the_empty_line_keeps_its_height_under_the_caret() {
-    let (mut app, dir) = live_doc("md-blank-height", "前文\n\n\n- 一\n");
+    let (mut app, dir) = live_doc("md-blank-height", "前文\n\n\n\n- 一\n");
     let shape = |app: &App| {
         let laid = app.preview.markdown.layout.as_ref().unwrap();
         let heights: Vec<f32> = laid.blocks.iter().map(|b| b.block.height).collect();
@@ -144,7 +132,7 @@ fn the_empty_line_keeps_its_height_under_the_caret() {
     };
     let away = shape(&app);
     assert_eq!(away.0.len(), 3);
-    let at = doc_text(&app).find("\n- ").unwrap();
+    let at = doc_text(&app).find("\n\n- ").unwrap();
     let doc = app.editor.active_mut().unwrap();
     doc.selection = winc_core::Selection::point(doc.text().rope().unwrap().byte_to_char(at));
     settle(&mut app);
